@@ -22,12 +22,16 @@ public class GridManager : MonoBehaviour
     // Define Array
     private GameObject[,] gridArray;
 
+    [SerializeField]
+    private int knifeCount = 1;
+
 
     void Start()
     {
         gridArray = new GameObject[columns, rows];
         GenerateGrid();
         SpawnApples();
+        SpawnKnives();
     }
 
     // Update is called once per frame
@@ -37,6 +41,26 @@ public class GridManager : MonoBehaviour
         if (Input.GetKeyDown(KeyCode.Space))
         {
             EatApple();
+        }
+
+        CheckForKnifeCollision();
+    }
+
+    private void CheckForKnifeCollision()
+    {
+
+        GameObject player = GameObject.Find("Player");
+        Vector2 playerPos = player.transform.position;
+
+        // get the grid position of the player
+        int playerX = (int)(playerPos.x / tileSize);
+        int playerY = (int)(-playerPos.y / tileSize);
+
+        // check if there is a knife at the player's position
+        GameObject knifeReference = GameObject.Find("Knife");
+        if (gridArray[playerX + (columns - 1) / 2, -playerY + (rows - 1) / 2].tag == "Knife")
+        {
+            Debug.Log("Player Hit by Knife");
         }
     }
 
@@ -52,6 +76,10 @@ public class GridManager : MonoBehaviour
         // check if there is an apple at the player's position
         if (gridArray[playerX + (columns - 1) / 2, -playerY + (rows - 1) / 2] != null)
         {
+            if (gridArray[playerX + (columns - 1) / 2, -playerY + (rows - 1) / 2].tag != "Apple")
+            {
+                return;
+            }
             // destroy the apple
             Debug.Log("Apple Eaten");
             Destroy(gridArray[playerX + (columns - 1) / 2, -playerY + (rows - 1) / 2]);
@@ -74,6 +102,44 @@ public class GridManager : MonoBehaviour
             }
         }
 
+    }
+
+    private void SpawnKnives()
+    {
+        // spawn knifeCount number of knives
+        for (int i = 0; i < knifeCount; i++)
+        {
+            int lowerBoundCol = -(columns - 1) / 2;
+            int upperBoundCol = (columns - 1) / 2;
+            int lowerBoundRow = -(rows - 1) / 2;
+            int upperBoundRow = (rows - 1) / 2;
+            int randomX = UnityEngine.Random.Range(lowerBoundCol, upperBoundCol + 1);
+            int randomY = UnityEngine.Random.Range(lowerBoundRow, upperBoundRow + 1);
+            float posX = randomX * tileSize;
+            float posY = randomY * -tileSize;
+
+            // check if something is already there
+            if (gridArray[randomX + (columns - 1) / 2, -randomY + (rows - 1) / 2] != null)
+            {
+                i--;
+                continue;
+            }
+
+            // check if the apple is not spawned on the player
+            if (randomX == 0 && randomY == 0)
+            {
+                i--;
+                continue;
+            }
+
+            GameObject knife = (GameObject)Instantiate(Resources.Load("Knife"));
+            knife.transform.position = new Vector2(posX, posY);
+
+            spriteRenderer = knife.GetComponent<SpriteRenderer>();
+            spriteRenderer.sortingOrder = 1;
+
+            gridArray[randomX + (columns - 1) / 2, -randomY + (rows - 1) / 2] = knife;
+        }
     }
 
     private Boolean SpawnSingleApple()
