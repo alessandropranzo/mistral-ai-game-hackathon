@@ -1,0 +1,783 @@
+using System.Collections;
+using System.Text;
+using UnityEngine;
+using UnityEngine.Networking;
+using UnityEngine.UI;
+using System.Collections.Generic;
+using System.Linq;
+using System;
+
+public class PlayerMovement : MonoBehaviour
+{
+    private string prompt;
+    private GridManager gridManager;
+    private float tileSize = 1;
+    private Vector2 currentPosition;
+    public string moveSequence = "";
+    private int currentStep = 0;
+    private string[] directionArray;
+    public InputField inputField;
+    public int frameInterval = 30;
+
+    private string apiKey = "2PHcNYBjSrYdzjOI7Ti9NXzVDbiKPPRL";
+    private string apiUrl = "https://api.mistral.ai/v1/chat/completions";
+
+    [System.Serializable]
+    private class MistralResponse
+    {
+        public List<Choice> choices;
+    }
+
+    [System.Serializable]
+    private class Choice
+    {
+        public MistralMessage message;
+    }
+
+    [System.Serializable]
+    private class MistralMessage
+    {
+        public string role;
+        public string content;
+    }
+
+    //health
+    public int maxHealth = 5;
+    public int currentHealth;
+    public HealthBar healthBar;
+
+    void Start()
+    {
+        inputField = FindFirstObjectByType<InputField>();
+        currentPosition = transform.position;
+        InitializeDirectionArray();
+        gridManager = FindFirstObjectByType<GridManager>();
+
+        // Listen for when the user finishes editing the input field
+        if (inputField != null)
+        {
+            inputField.onEndEdit.AddListener(OnEndEdit);
+        }
+
+        //health
+        currentHealth = maxHealth;
+        healthBar.SetHealth(maxHealth);
+    }
+
+    public void TakeDamage(int damage = 1)
+    {
+        currentHealth -= damage;
+        healthBar.SetHealth(currentHealth);
+    }
+
+    public void GainHealth(int health = 1)
+    {
+        currentHealth += health;
+        healthBar.SetHealth(currentHealth);
+    }
+
+    void OnEndEdit(string text)
+    {
+        // Only send on Enter
+        if (Input.GetKeyDown(KeyCode.Return) && !string.IsNullOrEmpty(text))
+        {
+            string prompt_text = generatePrompt(gridManager.ExportGameState(), text);
+            Debug.Log("User Input: " + prompt_text);
+            StartCoroutine(SendApiRequest(prompt_text));
+        }
+    }
+
+    void InitializeDirectionArray()
+    {
+        directionArray = moveSequence.Split(new[] { ',' }, System.StringSplitOptions.RemoveEmptyEntries);
+        CleanDirectionArray();
+    }
+
+    void CleanDirectionArray()
+    {
+        for (int i = 0; i < directionArray.Length; i++)
+        {
+            directionArray[i] = directionArray[i].Trim().ToLower();
+        }
+    }
+
+    void Update()
+    {
+        if (Time.frameCount % frameInterval == 0)
+        {
+            NextMove();
+        }
+    }
+
+    private void NextMove()
+    {
+        if (directionArray.Length == 0 || currentStep >= directionArray.Length)
+            return;
+
+        string direction = directionArray[currentStep].Trim().ToLower();
+        currentStep++;
+
+        Vector2 targetPosition = currentPosition;
+        bool isMovement = true;
+
+        switch (direction)
+        {
+            case "up":
+                targetPosition += Vector2.up * tileSize;
+                break;
+            case "down":
+                targetPosition += Vector2.down * tileSize;
+                break;
+            case "left":
+                targetPosition += Vector2.left * tileSize;
+                break;
+            case "right":
+                targetPosition += Vector2.right * tileSize;
+                break;
+            default:
+                isMovement = false;
+                break;
+        }
+
+        // Check if the move is valid
+        if (isMovement && IsWithinBounds(targetPosition))
+        {
+            currentPosition = targetPosition;
+            transform.position = currentPosition;
+        }
+        else
+        {
+            // Move as close as possible to the target position
+            MoveToClosestValidPosition(targetPosition);
+        }
+    }
+
+    private void MoveToClosestValidPosition(Vector2 targetPosition)
+    {
+        Vector2 direction = targetPosition - currentPosition;
+        Vector2 normalizedDirection = direction.normalized;
+        Vector2 newPosition = currentPosition;
+
+        while (Vector2.Distance(newPosition, targetPosition) > 0.1f)
+        {
+            newPosition += normalizedDirection * 0.1f;
+
+            if (!IsWithinBounds(newPosition))
+            {
+                break;
+            }
+
+            currentPosition = newPosition;
+            transform.position = currentPosition;
+        }
+    }
+
+    private bool IsWithinBounds(Vector2 position)
+
+    {
+        return position.x >= -gridManager.columns / 2 * tileSize
+            && position.x <= gridManager.columns / 2 * tileSize
+            && position.y >= -gridManager.rows / 2 * tileSize
+            && position.y <= gridManager.rows / 2 * tileSize;
+    }
+
+    private IEnumerator SendApiRequest(string userInput)
+    {
+        // Build JSON body with userInput
+        string jsonBody = @"{
+            ""model"": ""pixtral-large-latest"",
+            ""messages"": [
+                {""role"": ""user"", ""content"": """ + userInput + @"""}
+            ]
+        }";
+
+
+        Debug.Log("Request Body: " + jsonBody);
+        Debug.Log("Api Key: " + apiKey);
+        byte[] bodyRaw = Encoding.UTF8.GetBytes(jsonBody);
+
+        using (UnityWebRequest request = new UnityWebRequest(apiUrl, "POST"))
+        {
+            request.uploadHandler = new UploadHandlerRaw(bodyRaw);
+            request.downloadHandler = new DownloadHandlerBuffer();
+            request.SetRequestHeader("Content-Type", "application/json");
+            request.SetRequestHeader("Accept", "application/json");
+            request.SetRequestHeader("Authorization", "Bearer " + apiKey);
+
+            Debug.Log("Sending Request!");
+
+            yield return request.SendWebRequest();
+
+            if (request.result == UnityWebRequest.Result.ConnectionError
+                || request.result == UnityWebRequest.Result.ProtocolError)
+            {
+                Debug.LogError(request.error);
+            }
+            else
+            {
+                Debug.Log("Response: " + request.downloadHandler.text);
+                // Parse response and update moveSequence
+                MistralResponse parsedResponse = JsonUtility.FromJson<MistralResponse>(request.downloadHandler.text);
+                if (parsedResponse != null && parsedResponse.choices != null && parsedResponse.choices.Count > 0)
+                {
+                    string responseText = parsedResponse.choices[0].message.content;
+                    string[] lines = responseText.Split(new[] { '\n', '\r' }, System.StringSplitOptions.RemoveEmptyEntries);
+
+                    List<String> moves = ParseOutput(responseText);
+
+                    if (moves.Count > 0)
+                    {
+                        currentStep = 0;
+                        directionArray = new string[moves.Count];
+                        moveSequence = string.Join(",", moves);
+                        Debug.Log("Move Sequence: " + moveSequence);
+                        InitializeDirectionArray();
+                    }
+
+                }
+            }
+        }
+
+        // Clear the input field text
+        if (inputField != null)
+        {
+            inputField.text = "";
+        }
+    }
+
+    private string generatePrompt(int[,] level, string input)
+    {
+        //Convert level to string
+        string levelString = "";
+        for (int i = 0; i < level.GetLength(0); i++)
+        {
+            for (int j = 0; j < level.GetLength(1); j++)
+            {
+                //if (level[i, j] == 0)
+                //    levelString += "Empty |";
+                //else if (level[i, j] == 1)
+                //    levelString += "Player |";
+                //else if (level[i, j] == 2)
+                //    levelString += "Apple |";
+                //else if (level[i, j] == 3)
+                //    levelString += "Knife |";
+                //else if (level[i, j] == 4)
+                //    levelString += "Flag |";
+                //else
+                //    levelString += level[i, j] + " |";
+                levelString += level[i, j] + " |";
+            }
+            levelString += " || ";
+        }
+
+        string columnHeader = string.Join(", ", Enumerable.Range(0, gridManager.columns).Select(i => "Column " + i));
+        prompt = $@"
+        Objective: Generate a sequence of movement actions (ONLY: up, down, left, right) to navigate from start (1) to target objects and finally to the goal (4), avoiding knives (2) and staying within grid boundaries.
+
+Key Positions:
+- 0 = Empty
+- 1 = YOU (starting position)
+- 2 = KNIFE
+- 3 = APPLE
+- 4 = FLAG (exit or goal)
+
+Movement Rules:
+1. Directions alter positions as:
+   - up: Row index - 1
+   - down: Row index + 1
+   - left: Column index - 1
+   - right: Column index + 1
+2. Each move must stay within grid boundaries
+3. Never move into knife positions (2)
+4. If original path is blocked, find alternative route
+
+Critical Constraints:
+- Use ONLY: up, down, left, right
+- NO special characters in output
+- Never cross grid edges
+- Each comma-separated action represents 1 grid movement
+
+    Example (Different 5x5 Environment):
+    Text: Go to the apple and then to the exit
+    Environment Matrix:
+    Row 0: |1|0|0|0|0| YOU start at [0][0]
+    Row 1: |0|2|0|0|0| KNIFE at [1][1]
+    Row 2: |0|0|2|0|0| KNIFE at [2][2]
+    Row 3: |0|0|0|2|0| KNIFE at [3][3]
+    Row 4: |3|0|0|0|4| APPLE at [4][0], GOAL at [4][4]
+
+    Explanation:
+    1. Start at [0][0] (YOU).
+    2. Move down > [1][0] (0).
+    3. Move down > [2][0] (0).
+    4. Move down > [3][0] (0).
+    5. Move down > [4][0] (APPLE) eat.
+    6. Move right > [4][1] (0).
+    7. Move right > [4][2] (0).
+    8. Move right > [4][3] (0).
+    9. Move right > [4][4] (EXIT).
+
+    Valid Output: down, down, down, down, eat, right, right, right, right, exit
+
+
+    Your Task: {input}
+
+
+    Environment Layout for THIS TASK:
+    {levelString}
+    Column Headers = {columnHeader}
+    Each line is a row in the matrix.
+    Break down this task into a sequence of actions to solve it. Show your reasoning and understanding of the environment.
+
+    Finally return the sequence of actions in the format: action1, action2, action3, ..., actionN
+    ";
+
+        // clean up extra spaces and tabs
+        prompt = System.Text.RegularExpressions.Regex.Replace(prompt, @"\s+", " ");
+
+        return prompt;
+    }
+
+    static List<string> CLASSES = new List<string> { "up", "down", "left", "right" };
+    static List<string> ParseOutput(string output)
+    {
+        var lines = output
+            .Split('\n')
+            .Select(x => x.Trim())
+            .Where(x => !string.IsNullOrEmpty(x))
+            .ToList();
+
+        // remove empty lines
+        lines = lines.Where(x => !string.IsNullOrEmpty(x)).ToList();
+
+        var lastThreeLines = lines.Skip(Math.Max(0, lines.Count - 3)).ToList();
+        List<string> result = new List<string>();
+
+        foreach (var line in lastThreeLines)
+        {
+            var parts = line.Split(',');
+
+            foreach (var part in parts)
+            {
+                var words = part.Trim().Split(' ');
+                // if word is in CLASSES, add it to result
+                for (int i = 0; i < words.Length; i++)
+                {
+                    if (CLASSES.Contains(words[i]))
+                    {
+                        result.Add(words[i]);
+                    }
+                }
+            }
+
+            if (result.Count > 0)
+            {
+                return result;
+            }
+        }
+
+        Console.WriteLine($"Warning! ----> No valid actions found in the last three lines of the output. The lines are: {string.Join(" | ", lastThreeLines)}");
+        return result;
+    }
+
+}
+
+    //private void RandomMovement()
+    //{
+    //    // Random movement
+    //    Vector2 newPosition = currentPosition;
+    //    int randomDirection = Random.Range(0, 4);
+    //    if (randomDirection == 0)
+    //    {
+    //        newPosition += Vector2.up * tileSize;
+    //    }
+    //    else if (randomDirection == 1)
+    //    {
+    //        newPosition += Vector2.down * tileSize;
+    //    }
+    //    else if (randomDirection == 2)
+    //    {
+    //        newPosition += Vector2.left * tileSize;
+    //    }
+    //    else if (randomDirection == 3)
+    //    {
+    //        newPosition += Vector2.right * tileSize;
+    //    }
+
+    //    // Boundary check (replace with your grid size)
+    //    if (newPosition.x >= -columns / 2 * tileSize && newPosition.x < columns / 2 * tileSize &&
+    //        newPosition.y >= -rows / 2 * tileSize && newPosition.y < rows / 2 * tileSize)
+    //    {
+    //        currentPosition = newPosition;
+    //        transform.position = currentPosition;
+    //    }
+
+    //}
+
+
+
+
+/*
+ * using System.Collections;
+using System.Text;
+using UnityEngine;
+using UnityEngine.Networking;
+using UnityEngine.UI;
+using System.Collections.Generic;
+using System.Linq;
+using System;
+
+public class PlayerMovement : MonoBehaviour
+{
+    private string prompt;
+    private GridManager gridManager;
+    private float tileSize = 1;
+    private Vector2 currentPosition;
+    public string moveSequence = "";
+    private int currentStep = 0;
+    private string[] directionArray;
+    public InputField inputField;
+    public int frameInterval = 30;
+
+    private string apiKey = "2PHcNYBjSrYdzjOI7Ti9NXzVDbiKPPRL";
+    private string apiUrl = "https://api.mistral.ai/v1/chat/completions";
+
+    [System.Serializable]
+    private class MistralResponse
+    {
+        public List<Choice> choices;
+    }
+
+    [System.Serializable]
+    private class Choice
+    {
+        public MistralMessage message;
+    }
+
+    [System.Serializable]
+    private class MistralMessage
+    {
+        public string role;
+        public string content;
+    }
+
+    void Start()
+    {
+        inputField = FindObjectOfType<InputField>();
+        currentPosition = transform.position;
+        InitializeDirectionArray();
+        gridManager = FindObjectOfType<GridManager>();
+
+        // Listen for when the user finishes editing the input field
+        if (inputField != null)
+        {
+            inputField.onEndEdit.AddListener(OnEndEdit);
+        }
+    }
+
+    void OnEndEdit(string text)
+    {
+        // Only send on Enter
+        if (Input.GetKeyDown(KeyCode.Return) && !string.IsNullOrEmpty(text))
+        {
+            string prompt_text = generatePrompt(gridManager.ExportGameState(), text);
+            Debug.Log("User Input: " + prompt_text);
+            StartCoroutine(SendApiRequest(prompt_text));
+        }
+    }
+
+    void InitializeDirectionArray()
+    {
+        directionArray = moveSequence.Split(new[] { ',' }, System.StringSplitOptions.RemoveEmptyEntries);
+        CleanDirectionArray();
+    }
+
+    void CleanDirectionArray()
+    {
+        for (int i = 0; i < directionArray.Length; i++)
+        {
+            directionArray[i] = directionArray[i].Trim().ToLower();
+        }
+    }
+
+    void Update()
+    {
+        if (Time.frameCount % frameInterval == 0)
+        {
+            NextMove();
+        }
+    }
+
+    private void NextMove()
+    {
+        if (directionArray.Length == 0 || currentStep >= directionArray.Length)
+            return;
+
+        string direction = directionArray[currentStep].Trim().ToLower();
+        currentStep++;
+
+        Vector2 targetPosition = currentPosition;
+        bool isMovement = true;
+
+        switch (direction)
+        {
+            case "up":
+                targetPosition += Vector2.up * tileSize;
+                break;
+            case "down":
+                targetPosition += Vector2.down * tileSize;
+                break;
+            case "left":
+                targetPosition += Vector2.left * tileSize;
+                break;
+            case "right":
+                targetPosition += Vector2.right * tileSize;
+                break;
+            default:
+                isMovement = false;
+                break;
+        }
+
+        // Check if the move is valid
+        if (isMovement && IsWithinBounds(targetPosition))
+        {
+            currentPosition = targetPosition;
+            transform.position = currentPosition;
+        }
+        else
+        {
+            // Move as close as possible to the target position
+            MoveToClosestValidPosition(targetPosition);
+        }
+    }
+
+    private void MoveToClosestValidPosition(Vector2 targetPosition)
+    {
+        Vector2 direction = targetPosition - currentPosition;
+        Vector2 normalizedDirection = direction.normalized;
+        Vector2 newPosition = currentPosition;
+
+        while (Vector2.Distance(newPosition, targetPosition) > 0.1f)
+        {
+            newPosition += normalizedDirection * 0.1f;
+
+            if (!IsWithinBounds(newPosition))
+            {
+                break;
+            }
+
+            currentPosition = newPosition;
+            transform.position = currentPosition;
+        }
+    }
+
+    private bool IsWithinBounds(Vector2 position)
+    {
+        return position.x >= -4 && position.x <= 4 &&
+               position.y >= -4 && position.y <= 4;
+    }
+
+    private IEnumerator SendApiRequest(string userInput)
+    {
+        // Build JSON body with userInput
+        string jsonBody = @"{
+            ""model"": ""pixtral-large-latest"",
+            ""messages"": [
+                {""role"": ""user"", ""content"": """ + userInput + @"""}
+            ]
+        }";
+
+
+        Debug.Log("Request Body: " + jsonBody);
+        Debug.Log("Api Key: " + apiKey);
+        byte[] bodyRaw = Encoding.UTF8.GetBytes(jsonBody);
+
+        using (UnityWebRequest request = new UnityWebRequest(apiUrl, "POST"))
+        {
+            request.uploadHandler = new UploadHandlerRaw(bodyRaw);
+            request.downloadHandler = new DownloadHandlerBuffer();
+            request.SetRequestHeader("Content-Type", "application/json");
+            request.SetRequestHeader("Accept", "application/json");
+            request.SetRequestHeader("Authorization", "Bearer " + apiKey);
+
+            Debug.Log("Sending Request!");
+
+            yield return request.SendWebRequest();
+
+            if (request.result == UnityWebRequest.Result.ConnectionError
+                || request.result == UnityWebRequest.Result.ProtocolError)
+            {
+                Debug.LogError(request.error);
+            }
+            else
+            {
+                Debug.Log("Response: " + request.downloadHandler.text);
+                // Parse response and update moveSequence
+                MistralResponse parsedResponse = JsonUtility.FromJson<MistralResponse>(request.downloadHandler.text);
+                if (parsedResponse != null && parsedResponse.choices != null && parsedResponse.choices.Count > 0)
+                {
+                    string responseText = parsedResponse.choices[0].message.content;
+                    string[] lines = responseText.Split(new[] { '\n', '\r' }, System.StringSplitOptions.RemoveEmptyEntries);
+
+                    if (lines.Length > 0)
+                    {
+                        string lastLine = lines[lines.Length - 1].Trim();
+                        moveSequence = lastLine;
+                        Debug.Log("Using Last Line: " + lastLine);
+                        InitializeDirectionArray();
+                        currentStep = 0;
+                    }
+                    else
+                    {
+                        Debug.LogError("API response had no valid lines.");
+                    }
+                }
+            }
+        }
+
+        // Clear the input field text
+        if (inputField != null)
+        {
+            inputField.text = "";
+        }
+    }
+
+    private string generatePrompt(int[,] level, string input)
+    {
+        //Convert level to string
+        string levelString = "";
+        for (int i = 0; i < level.GetLength(0); i++)
+        {
+            for (int j = 0; j < level.GetLength(1); j++)
+            {
+                //if (level[i, j] == 0)
+                //    levelString += "Empty |";
+                //else if (level[i, j] == 1)
+                //    levelString += "Player |";
+                //else if (level[i, j] == 2)
+                //    levelString += "Apple |";
+                //else if (level[i, j] == 3)
+                //    levelString += "Knife |";
+                //else if (level[i, j] == 4)
+                //    levelString += "Flag |";
+                //else
+                //    levelString += level[i, j] + " |";
+                levelString += level[i, j] + " |";
+            }
+            levelString += " || ";
+        }
+        prompt = $@"
+    Analyze the text and environment to generate a sequence of actions using ONLY: [up, down, left, right].    
+
+    2. Environment Layout for THIS TASK:
+    {levelString}
+    Each line is a row in the matrix.
+    
+
+    Take into account, key positions:
+    0 = Empty, 1 = YOU (start), 2 = KNIFE, 4 = FLAG (GOAL)
+
+    Coordinate Consistency:
+    Make sure you keep your (x,y) coordinates consistent in your output.
+
+    Going somewhere means you are moving to the position of the object in the matrix.
+    
+    Going NEAR an object means you are moving to a position adjacent to the object in the matrix.
+
+    DO NOT USE ANY SPECIAL CHARACTERS IN YOUR OUTPUT.
+
+    Movement Constraints:
+    Directions alter your position in the matrix as follows:
+    up: Move to previous row (row_index - 1), same column.
+    down: Move to next row (row_index + 1), same column.
+    left: Move to previous column (column_index - 1), same row.
+    right: Move to next column (column_index + 1), same row.
+
+    Critical Constraints:
+    1. Use ONLY: up, down, left, right
+    2. NEVER go outside grid boundaries
+    3. Each move changes position by 1 unit in specified direction
+    4. If a move would go out of bounds, change it to a valid move in the correct direction (avoid knifes)
+
+
+    Example (Different 5x5 Environment):
+    Text: Go to the apple and then to the exit
+    Environment Matrix:
+    Row 0: |1|0|0|0|0| YOU start at [0][0]
+    Row 1: |0|2|0|0|0| KNIFE at [1][1]
+    Row 2: |0|0|2|0|0| KNIFE at [2][2]
+    Row 3: |0|0|0|2|0| KNIFE at [3][3]
+    Row 4: |3|0|0|0|4| APPLE at [4][0], GOAL at [4][4]
+
+    Explanation:
+    1. Start at [0][0] (YOU).
+    2. Move down > [1][0] (0).
+    3. Move down > [2][0] (0).
+    4. Move down > [3][0] (0).
+    5. Move down > [4][0] (APPLE) eat.
+    6. Move right > [4][1] (0).
+    7. Move right > [4][2] (0).
+    8. Move right > [4][3] (0).
+    9. Move right > [4][4] (EXIT).
+
+    Valid Output: down, down, down, down, eat, right, right, right, right, exit
+
+
+    Your Task: {input}
+
+    Break down this task into a sequence of actions to solve it. Show your reasoning and understanding of the environment.
+
+    Finally, Ensure THE LAST LINE is ONLY actions between commas like the valid output:
+    ";
+
+        // clean up extra spaces and tabs
+        prompt = System.Text.RegularExpressions.Regex.Replace(prompt, @"\s+", " ");
+        
+        return prompt;
+    }
+
+    static List<string> CLASSES = new List<string> { "up", "down", "left", "right" };
+    static List<string> ParseOutput(string output)
+    {
+        var lines = output
+            .Split('\n')
+            .Select(x => x.Trim())
+            .Where(x => !string.IsNullOrEmpty(x))
+            .ToList();
+
+        // remove empty lines
+        lines = lines.Where(x => !string.IsNullOrEmpty(x)).ToList();
+
+        var lastThreeLines = lines.Skip(Math.Max(0, lines.Count - 3)).ToList();
+        List<string> result = new List<string>();
+
+        foreach (var line in lastThreeLines)
+        {
+            var parts = line.Split(',');
+
+            foreach (var part in parts)
+            {
+                var words = part.Trim().Split(' ');
+                // if word is in CLASSES, add it to result
+                for (int i = 0; i < words.Length; i++)
+                {
+                    if (CLASSES.Contains(words[i]))
+                    {
+                        result.Add(words[i]);
+                    }
+                }
+            }
+
+            if (result.Count > 0)
+            {
+                return result;
+            }
+        }
+
+        Console.WriteLine($"Warning! ----> No valid actions found in the last three lines of the output. The lines are: {string.Join(" | ", lastThreeLines)}");
+        return result;
+    }
+
+}
+ * 
+ */
